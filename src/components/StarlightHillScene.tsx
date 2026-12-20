@@ -12,11 +12,21 @@ interface Props {
   onOffer: () => void;
 }
 
-interface AnimatedFlower {
+interface PlacedFlower {
   mesh: THREE.Group;
-  targetY: number;
-  delay: number;
+  targetPos: THREE.Vector3;
+  startPos: THREE.Vector3;
   age: number;
+  duration: number;
+  settled: boolean;
+}
+
+interface LitSequenceState {
+  active: boolean;
+  elapsed: number;
+  stoneLit: boolean;
+  lanternLitStates: boolean[];
+  altarTargetIntensity: number;
 }
 
 function hillHeight(x: number, z: number): number {
@@ -45,6 +55,14 @@ function createSkyTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function easeInOutQuad(t: number): number {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
 export function StarlightHillScene({
   dog,
   offeringCount,
@@ -56,60 +74,137 @@ export function StarlightHillScene({
   const onOfferRef = useRef(onOffer);
   const onNearRef = useRef(onNearStoneChange);
 
-  const stoneLitSetterRef = useRef<((lit: boolean) => void) | null>(null);
-  const lanternLitSettersRef = useRef<Array<(lit: boolean) => void>>([]);
-  const altarLightRef = useRef<THREE.PointLight | null>(null);
-  const flowerGroupRef = useRef<THREE.Group | null>(null);
-  const animatedFlowersRef = useRef<AnimatedFlower[]>([]);
   const centerYRef = useRef<number>(0);
+  const flowerGroupRef = useRef<THREE.Group | null>(null);
+  const placedFlowersRef = useRef<PlacedFlower[]>([]);
+  const handFlowerRef = useRef<THREE.Group | null>(null);
+  const offeringAnimRef = useRef<{
+    active: boolean;
+    age: number;
+    duration: number;
+    targetPos: THREE.Vector3;
+    flowerIndex: number;
+  }>({
+    active: false,
+    age: 0,
+    duration: 0.95,
+    targetPos: new THREE.Vector3(),
+    flowerIndex: -1,
+  });
+
+  const stoneRigRef = useRef<{ setLit: (lit: boolean) => void } | null>(null);
+  const lanternRigsRef = useRef<Array<{ rig: LanternRig; distToStone: number }>>([]);
+  const altarLightRef = useRef<THREE.PointLight | null>(null);
+
+  const litSeqRef = useRef<LitSequenceState>({
+    active: false,
+    elapsed: 0,
+    stoneLit: false,
+    lanternLitStates: [],
+    altarTargetIntensity: 0,
+  });
+
+  const prevOfferingCountRef = useRef(offeringCount);
+  const playerPosRef = useRef(new THREE.Vector3(0, 0, 13.5));
 
   offeringRef.current = offeringCount;
   onOfferRef.current = onOffer;
   onNearRef.current = onNearStoneChange;
 
+  // 참배 횟수 변화 시: 국화 배치 모션 + 순차 점등 시퀀스 시작
   useEffect(() => {
-    const isLit = offeringCount > 0;
-    stoneLitSetterRef.current?.(isLit);
-    for (const setLanternLit of lanternLitSettersRef.current) {
-      setLanternLit(isLit);
-    }
-    if (altarLightRef.current) {
-      altarLightRef.current.intensity = isLit
-        ? 1.5 + Math.min((offeringCount - 1) * 0.25, 2.0)
-        : 0;
-    }
-
     const flowerGroup = flowerGroupRef.current;
     if (!flowerGroup) return;
+
+    const prevCount = prevOfferingCountRef.current;
+    const isNewOffering = offeringCount > prevCount;
+    prevOfferingCountRef.current = offeringCount;
 
     while (flowerGroup.children.length > 0) {
       flowerGroup.remove(flowerGroup.children[0]);
     }
-    animatedFlowersRef.current = [];
+    placedFlowersRef.current = [];
 
     const countToShow = Math.min(offeringCount, 12);
     const baseY = centerYRef.current;
+
     for (let i = 0; i < countToShow; i++) {
       const flower = createChrysanthemum();
       const angle =
-        ((i - (countToShow - 1) / 2) / Math.max(countToShow, 1)) * 1.4;
-      const radius = 1.15 + (i % 2) * 0.35;
+        ((i - (countToShow - 1) / 2) / Math.max(countToShow, 1)) * 1.35;
+      const radius = 1.1 + (i % 2) * 0.32;
       const fx = Math.sin(angle) * radius;
-      const fz = 0.75 + Math.cos(angle) * radius * 0.55;
+      const fz = 0.72 + Math.cos(angle) * radius * 0.52;
       const targetY = hillHeight(fx, fz) - baseY + 0.02;
+      const targetPos = new THREE.Vector3(fx, targetY, fz);
 
-      const isNewest = i === countToShow - 1;
-      flower.position.set(fx, isNewest ? targetY + 1.8 : targetY, fz);
-      flower.rotation.y = i * 0.7;
+      const isNewest = i === countToShow - 1 && isNewOffering;
+      const startPos = isNewest
+        ? new THREE.Vector3(
+            playerPosRef.current.x * 0.35,
+            targetY + 0.65,
+            Math.max(fz + 1.15, 1.4)
+          )
+        : targetPos.clone();
+
+      flower.position.copy(isNewest ? startPos : targetPos);
+      flower.rotation.y = i * 0.65;
       flowerGroup.add(flower);
 
-      if (isNewest) {
-        animatedFlowersRef.current.push({
-          mesh: flower,
-          targetY,
-          delay: 0,
-          age: 0,
-        });
+      placedFlowersRef.current.push({
+        mesh: flower,
+        targetPos,
+        startPos,
+        age: 0,
+        duration: 0.9,
+        settled: !isNewest,
+      });
+    }
+
+    // 1인칭 헌화 팔/손 모션 시작(국화를 들고 앞으로 내밀며 내려놓는 연출)
+    if (isNewOffering && countToShow > 0) {
+      const newest = placedFlowersRef.current[countToShow - 1];
+      offeringAnimRef.current = {
+        active: true,
+        age: 0,
+        duration: 0.95,
+        targetPos: newest.targetPos.clone(),
+        flowerIndex: countToShow - 1,
+      };
+      if (handFlowerRef.current) {
+        handFlowerRef.current.visible = true;
+      }
+    }
+
+    // 순차 점등 시퀀스 세팅(비석 촛불 -> 가까운 돌등불부터 차례대로)
+    const shouldLight = offeringCount > 0;
+    const lanternCount = lanternRigsRef.current.length;
+    litSeqRef.current = {
+      active: shouldLight && isNewOffering,
+      elapsed: 0,
+      stoneLit: shouldLight && !isNewOffering,
+      lanternLitStates: Array.from({ length: lanternCount }, () =>
+        shouldLight && !isNewOffering
+      ),
+      altarTargetIntensity: shouldLight
+        ? 1.6 + Math.min((offeringCount - 1) * 0.22, 2.0)
+        : 0,
+    };
+
+    if (!shouldLight) {
+      stoneRigRef.current?.setLit(false);
+      for (const entry of lanternRigsRef.current) {
+        entry.rig.setLit(false);
+      }
+      if (altarLightRef.current) altarLightRef.current.intensity = 0;
+    } else if (!isNewOffering) {
+      stoneRigRef.current?.setLit(true);
+      for (const entry of lanternRigsRef.current) {
+        entry.rig.setLit(true);
+      }
+      if (altarLightRef.current) {
+        altarLightRef.current.intensity =
+          1.6 + Math.min((offeringCount - 1) * 0.22, 2.0);
       }
     }
   }, [offeringCount]);
@@ -138,6 +233,7 @@ export function StarlightHillScene({
     renderer.toneMappingExposure = 1.15;
     container.appendChild(renderer.domElement);
 
+    // 밤하늘 그라데이션 돔
     const skyGeo = new THREE.SphereGeometry(120, 32, 24);
     const skyMat = new THREE.MeshBasicMaterial({
       map: createSkyTexture(),
@@ -146,6 +242,7 @@ export function StarlightHillScene({
     });
     scene.add(new THREE.Mesh(skyGeo, skyMat));
 
+    // 조명
     const ambient = new THREE.AmbientLight(0x9bb0e0, 0.85);
     scene.add(ambient);
 
@@ -154,6 +251,7 @@ export function StarlightHillScene({
     moonLight.castShadow = true;
     scene.add(moonLight);
 
+    // 언덕 지면 + 산책길
     const planeGeo = new THREE.PlaneGeometry(80, 80, 96, 96);
     planeGeo.rotateX(-Math.PI / 2);
     const pos = planeGeo.attributes.position;
@@ -185,6 +283,7 @@ export function StarlightHillScene({
     hill.receiveShadow = true;
     scene.add(hill);
 
+    // 중앙 비석
     const initialLit = offeringRef.current > 0;
     const stoneRig = createMemorialStone(
       dog.name,
@@ -197,13 +296,26 @@ export function StarlightHillScene({
     centerYRef.current = centerY;
     stoneRig.group.position.set(0, centerY - 0.1, 0);
     scene.add(stoneRig.group);
-    stoneLitSetterRef.current = stoneRig.setLit;
+    stoneRigRef.current = stoneRig;
 
+    // 국화 그룹
     const flowerGroup = new THREE.Group();
     flowerGroup.position.set(0, centerY, 0);
     scene.add(flowerGroup);
     flowerGroupRef.current = flowerGroup;
 
+    // 1인칭 헌화 손/국화 Rig(카메라에 부착해 내려놓는 동작 표현)
+    const handRig = new THREE.Group();
+    const handFlower = createChrysanthemum();
+    handFlower.scale.setScalar(0.85);
+    handRig.add(handFlower);
+    handRig.position.set(0.28, -0.32, -0.78);
+    handRig.visible = false;
+    camera.add(handRig);
+    scene.add(camera);
+    handFlowerRef.current = handRig;
+
+    // 참배길 돌등불(비석에서 가까운 순으로 정렬해 순차 점등)
     const lanternCoords = [
       [-1.8, 11.5],
       [1.8, 11.5],
@@ -212,20 +324,30 @@ export function StarlightHillScene({
       [-1.8, 3.8],
       [1.8, 3.8],
     ];
-    const lanternSetters: Array<(lit: boolean) => void> = [];
-    for (const [lx, lz] of lanternCoords) {
-      const lanternRig: LanternRig = createLantern(initialLit);
-      lanternRig.group.position.set(lx, hillHeight(lx, lz) - 0.05, lz);
-      scene.add(lanternRig.group);
-      lanternSetters.push(lanternRig.setLit);
-    }
-    lanternLitSettersRef.current = lanternSetters;
+    const lanternsWithDist = lanternCoords
+      .map(([lx, lz]) => ({
+        lx,
+        lz,
+        distToStone: Math.hypot(lx, lz),
+      }))
+      .sort((a, b) => a.distToStone - b.distToStone);
 
-    const altarLight = new THREE.PointLight(0xffcf70, initialLit ? 1.5 : 0, 9);
+    const lanternEntries: Array<{ rig: LanternRig; distToStone: number }> = [];
+    for (const item of lanternsWithDist) {
+      const rig = createLantern(initialLit);
+      rig.group.position.set(item.lx, hillHeight(item.lx, item.lz) - 0.05, item.lz);
+      scene.add(rig.group);
+      lanternEntries.push({ rig, distToStone: item.distToStone });
+    }
+    lanternRigsRef.current = lanternEntries;
+
+    // 비석 앞 촛불 조명
+    const altarLight = new THREE.PointLight(0xffcf70, initialLit ? 1.6 : 0, 9);
     altarLight.position.set(0, centerY + 1.4, 1.3);
     scene.add(altarLight);
     altarLightRef.current = altarLight;
 
+    // 별빛 파티클
     const starCount = 1400;
     const starPositions = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
@@ -244,6 +366,7 @@ export function StarlightHillScene({
     const stars = new THREE.Points(starGeo, starMat);
     scene.add(stars);
 
+    // 반딧불이 파티클
     const fireflyCount = 240;
     const fireflyBase = new Float32Array(fireflyCount * 3);
     const fireflyPositions = new Float32Array(fireflyCount * 3);
@@ -272,6 +395,7 @@ export function StarlightHillScene({
     const fireflies = new THREE.Points(fireflyGeo, fireflyMat);
     scene.add(fireflies);
 
+    // 1인칭 플레이어 상태
     const eyeHeight = 1.75;
     const startX = 0;
     const startZ = 13.5;
@@ -280,8 +404,11 @@ export function StarlightHillScene({
       hillHeight(startX, startZ) + eyeHeight,
       startZ
     );
+    playerPosRef.current.copy(playerPos);
+
     let verticalVel = 0;
     let isGrounded = true;
+    let walkCycle = 0;
     let yaw = 0;
     let pitch = -0.04;
 
@@ -291,6 +418,7 @@ export function StarlightHillScene({
     };
     applyCameraRotation();
 
+    // 포인터 락 + 드래그 폴백
     let isDragging = false;
     let lastX = 0;
     let lastY = 0;
@@ -337,6 +465,7 @@ export function StarlightHillScene({
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
 
+    // 키보드 입력
     const keys = new Set<string>();
     let lastNearState = false;
 
@@ -347,7 +476,7 @@ export function StarlightHillScene({
         verticalVel = 6.2;
         isGrounded = false;
       }
-      if (k === "e" && lastNearState) {
+      if (k === "e" && lastNearState && !offeringAnimRef.current.active) {
         onOfferRef.current();
       }
     };
@@ -376,7 +505,8 @@ export function StarlightHillScene({
       frameId = requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
       const elapsed = clock.elapsedTime;
-      const speed = keys.has("shift") ? 10.5 : 5.6;
+      const isRunning = keys.has("shift");
+      const speed = isRunning ? 10.5 : 5.6;
 
       forward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
       right.set(Math.cos(yaw), 0, -Math.sin(yaw));
@@ -387,10 +517,14 @@ export function StarlightHillScene({
       if (keys.has("d")) moveDir.add(right);
       if (keys.has("a")) moveDir.sub(right);
 
-      if (moveDir.lengthSq() > 0) {
+      const isMoving = moveDir.lengthSq() > 0;
+      if (isMoving) {
         moveDir.normalize().multiplyScalar(speed * dt);
         playerPos.x += moveDir.x;
         playerPos.z += moveDir.z;
+        walkCycle += dt * (isRunning ? 13 : 8.2);
+      } else {
+        walkCycle = THREE.MathUtils.lerp(walkCycle, 0, dt * 6);
       }
 
       const maxRadius = 31;
@@ -425,24 +559,125 @@ export function StarlightHillScene({
         isGrounded = true;
       }
 
-      camera.position.copy(playerPos);
+      // 걷기 발걸음 Bobbing 모션(점프 중엔 억제)
+      const bobY =
+        isGrounded && isMoving
+          ? Math.abs(Math.sin(walkCycle)) * (isRunning ? 0.11 : 0.065)
+          : 0;
+      const bobRoll =
+        isGrounded && isMoving
+          ? Math.cos(walkCycle * 0.5) * (isRunning ? 0.014 : 0.008)
+          : 0;
 
-      const activeFlowers = animatedFlowersRef.current;
-      for (let i = activeFlowers.length - 1; i >= 0; i--) {
-        const item = activeFlowers[i];
-        item.age += dt;
-        const t = Math.min(item.age / 0.85, 1);
-        const eased = 1 - Math.pow(1 - t, 3);
-        const startOffset = 1.8;
-        item.mesh.position.y = item.targetY + startOffset * (1 - eased);
-        item.mesh.rotation.z = (1 - eased) * 0.25;
-        if (t >= 1) {
-          item.mesh.position.y = item.targetY;
-          item.mesh.rotation.z = 0;
-          activeFlowers.splice(i, 1);
+      camera.position.set(playerPos.x, playerPos.y + bobY, playerPos.z);
+      camera.rotation.z = bobRoll;
+      playerPosRef.current.copy(playerPos);
+
+      // 1인칭 헌화 팔/국화 내려놓는 모션
+      const offerAnim = offeringAnimRef.current;
+      if (offerAnim.active && handFlowerRef.current) {
+        offerAnim.age += dt;
+        const p = Math.min(offerAnim.age / offerAnim.duration, 1);
+
+        // 0~0.55: 앞으로 내밀며 아래로 숙임 / 0.55~1.0: 제자리 복귀
+        if (p < 0.65) {
+          const downT = easeInOutQuad(p / 0.65);
+          handFlowerRef.current.visible = true;
+          handFlowerRef.current.position.set(
+            THREE.MathUtils.lerp(0.28, 0.04, downT),
+            THREE.MathUtils.lerp(-0.32, -0.78, downT),
+            THREE.MathUtils.lerp(-0.78, -1.25, downT)
+          );
+          handFlowerRef.current.rotation.x = -downT * 0.55;
+        } else {
+          const backT = easeOutCubic((p - 0.65) / 0.35);
+          handFlowerRef.current.position.set(
+            THREE.MathUtils.lerp(0.04, 0.28, backT),
+            THREE.MathUtils.lerp(-0.78, -0.32, backT),
+            THREE.MathUtils.lerp(-1.25, -0.78, backT)
+          );
+          handFlowerRef.current.rotation.x = -0.55 * (1 - backT);
+          if (p >= 1) {
+            handFlowerRef.current.visible = false;
+            offerAnim.active = false;
+          }
         }
       }
 
+      // 국화꽃 포물선·기울기 보정 내려놓기 모션
+      for (const f of placedFlowersRef.current) {
+        if (f.settled) continue;
+        f.age += dt;
+        const t = Math.min(f.age / f.duration, 1);
+        const eased = easeOutCubic(t);
+        const arcLift = Math.sin(t * Math.PI) * 0.35;
+
+        f.mesh.position.x = THREE.MathUtils.lerp(
+          f.startPos.x,
+          f.targetPos.x,
+          eased
+        );
+        f.mesh.position.z = THREE.MathUtils.lerp(
+          f.startPos.z,
+          f.targetPos.z,
+          eased
+        );
+        f.mesh.position.y =
+          THREE.MathUtils.lerp(f.startPos.y, f.targetPos.y, eased) + arcLift;
+
+        // 놓을 때 살짝 기울어졌다가 지면에 안착
+        f.mesh.rotation.x = (1 - eased) * 0.45;
+        f.mesh.rotation.z = (1 - eased) * -0.25;
+
+        if (t >= 1) {
+          f.mesh.position.copy(f.targetPos);
+          f.mesh.rotation.x = 0;
+          f.mesh.rotation.z = 0;
+          f.settled = true;
+        }
+      }
+
+      // 순차 점등 시퀀스(비석 촛불 -> 가까운 돌등불부터 차례대로)
+      const seq = litSeqRef.current;
+      if (seq.active) {
+        seq.elapsed += dt;
+
+        // 0.25초 뒤 비석 촛불 점등
+        if (!seq.stoneLit && seq.elapsed >= 0.25) {
+          seq.stoneLit = true;
+          stoneRig.setLit(true);
+        }
+
+        // 0.55초부터 비석에서 가까운 등불 순차 점등(0.28초 간격)
+        let allLit = seq.stoneLit;
+        lanternEntries.forEach((entry, idx) => {
+          const startAt = 0.55 + idx * 0.28;
+          if (!seq.lanternLitStates[idx] && seq.elapsed >= startAt) {
+            seq.lanternLitStates[idx] = true;
+            entry.rig.setLit(true);
+          }
+          if (!seq.lanternLitStates[idx]) allLit = false;
+        });
+
+        // 전등 밝아지듯이 서서히 페이드인
+        if (altarLightRef.current) {
+          const fadeT = Math.min(Math.max((seq.elapsed - 0.2) / 1.4, 0), 1);
+          const flicker = Math.sin(elapsed * 7.5) * 0.14;
+          altarLightRef.current.intensity =
+            seq.altarTargetIntensity * easeInOutQuad(fadeT) + flicker;
+        }
+
+        if (allLit && seq.elapsed >= 0.55 + lanternEntries.length * 0.28 + 1.2) {
+          seq.active = false;
+        }
+      } else if (altarLightRef.current && offeringRef.current > 0) {
+        const baseIntensity =
+          1.6 + Math.min((offeringRef.current - 1) * 0.22, 2.0);
+        altarLightRef.current.intensity =
+          baseIntensity + Math.sin(elapsed * 7.5) * 0.14;
+      }
+
+      // 반딧불이 부유
       const fAttr = fireflyGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < fireflyCount; i++) {
         const bx = fireflyBase[i * 3];
@@ -456,13 +691,6 @@ export function StarlightHillScene({
         );
       }
       fAttr.needsUpdate = true;
-
-      if (altarLightRef.current && offeringRef.current > 0) {
-        const baseIntensity =
-          1.5 + Math.min((offeringRef.current - 1) * 0.25, 2.0);
-        altarLightRef.current.intensity =
-          baseIntensity + Math.sin(elapsed * 7.5) * 0.14;
-      }
 
       stars.rotation.y += 0.00035;
       renderer.render(scene, camera);
