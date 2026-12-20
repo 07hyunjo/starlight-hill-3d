@@ -4,6 +4,7 @@ import type { MemorialDog } from "../types/memorial";
 import { createMemorialStone } from "./MemorialStone";
 import { createLantern, type LanternRig } from "./LanternRow";
 import { createChrysanthemum } from "./Chrysanthemum";
+import { createPavilionAndPond, type PavilionPondRig } from "./PavilionAndPond";
 
 interface Props {
   dog: MemorialDog;
@@ -95,6 +96,7 @@ export function StarlightHillScene({
   const stoneRigRef = useRef<{ setLit: (lit: boolean) => void } | null>(null);
   const lanternRigsRef = useRef<Array<{ rig: LanternRig; distToStone: number }>>([]);
   const altarLightRef = useRef<THREE.PointLight | null>(null);
+  const pavilionRigRef = useRef<PavilionPondRig | null>(null);
 
   const litSeqRef = useRef<LitSequenceState>({
     active: false,
@@ -111,7 +113,16 @@ export function StarlightHillScene({
   onOfferRef.current = onOffer;
   onNearRef.current = onNearStoneChange;
 
-  // 참배 횟수 변화 시: 국화 배치 모션 + 순차 점등 시퀀스 시작
+  const photoUrls =
+    dog.photoUrls && dog.photoUrls.length > 0
+      ? dog.photoUrls
+      : dog.photoUrl
+        ? [dog.photoUrl]
+        : [];
+  const tier = dog.planTier ?? "free";
+  const canUseAlbum = tier === "plus" || tier === "pro";
+  const canUseVideo = tier === "pro";
+
   useEffect(() => {
     const flowerGroup = flowerGroupRef.current;
     if (!flowerGroup) return;
@@ -161,7 +172,6 @@ export function StarlightHillScene({
       });
     }
 
-    // 1인칭 헌화 팔/손 모션 시작(국화를 들고 앞으로 내밀며 내려놓는 연출)
     if (isNewOffering && countToShow > 0) {
       const newest = placedFlowersRef.current[countToShow - 1];
       offeringAnimRef.current = {
@@ -176,7 +186,6 @@ export function StarlightHillScene({
       }
     }
 
-    // 순차 점등 시퀀스 세팅(비석 촛불 -> 가까운 돌등불부터 차례대로)
     const shouldLight = offeringCount > 0;
     const lanternCount = lanternRigsRef.current.length;
     litSeqRef.current = {
@@ -197,6 +206,7 @@ export function StarlightHillScene({
         entry.rig.setLit(false);
       }
       if (altarLightRef.current) altarLightRef.current.intensity = 0;
+      pavilionRigRef.current?.setVideoActive(false);
     } else if (!isNewOffering) {
       stoneRigRef.current?.setLit(true);
       for (const entry of lanternRigsRef.current) {
@@ -206,6 +216,7 @@ export function StarlightHillScene({
         altarLightRef.current.intensity =
           1.6 + Math.min((offeringCount - 1) * 0.22, 2.0);
       }
+      pavilionRigRef.current?.setVideoActive(true);
     }
   }, [offeringCount]);
 
@@ -233,7 +244,6 @@ export function StarlightHillScene({
     renderer.toneMappingExposure = 1.15;
     container.appendChild(renderer.domElement);
 
-    // 밤하늘 그라데이션 돔
     const skyGeo = new THREE.SphereGeometry(120, 32, 24);
     const skyMat = new THREE.MeshBasicMaterial({
       map: createSkyTexture(),
@@ -242,7 +252,6 @@ export function StarlightHillScene({
     });
     scene.add(new THREE.Mesh(skyGeo, skyMat));
 
-    // 조명
     const ambient = new THREE.AmbientLight(0x9bb0e0, 0.85);
     scene.add(ambient);
 
@@ -251,7 +260,6 @@ export function StarlightHillScene({
     moonLight.castShadow = true;
     scene.add(moonLight);
 
-    // 언덕 지면 + 산책길
     const planeGeo = new THREE.PlaneGeometry(80, 80, 96, 96);
     planeGeo.rotateX(-Math.PI / 2);
     const pos = planeGeo.attributes.position;
@@ -283,7 +291,6 @@ export function StarlightHillScene({
     hill.receiveShadow = true;
     scene.add(hill);
 
-    // 중앙 비석
     const initialLit = offeringRef.current > 0;
     const stoneRig = createMemorialStone(
       dog.name,
@@ -298,13 +305,22 @@ export function StarlightHillScene({
     scene.add(stoneRig.group);
     stoneRigRef.current = stoneRig;
 
-    // 국화 그룹
+    // 좌측 정자(책상·책) + 우측 연못(데크·영상)
+    const pavilionRig = createPavilionAndPond(hillHeight, {
+      photoUrls,
+      videoUrl: dog.videoUrl,
+      canUseAlbum,
+      canUseVideo,
+    });
+    scene.add(pavilionRig.group);
+    pavilionRigRef.current = pavilionRig;
+    if (initialLit) pavilionRig.setVideoActive(true);
+
     const flowerGroup = new THREE.Group();
     flowerGroup.position.set(0, centerY, 0);
     scene.add(flowerGroup);
     flowerGroupRef.current = flowerGroup;
 
-    // 1인칭 헌화 손/국화 Rig(카메라에 부착해 내려놓는 동작 표현)
     const handRig = new THREE.Group();
     const handFlower = createChrysanthemum();
     handFlower.scale.setScalar(0.85);
@@ -315,7 +331,6 @@ export function StarlightHillScene({
     scene.add(camera);
     handFlowerRef.current = handRig;
 
-    // 참배길 돌등불(비석에서 가까운 순으로 정렬해 순차 점등)
     const lanternCoords = [
       [-1.8, 11.5],
       [1.8, 11.5],
@@ -341,13 +356,11 @@ export function StarlightHillScene({
     }
     lanternRigsRef.current = lanternEntries;
 
-    // 비석 앞 촛불 조명
     const altarLight = new THREE.PointLight(0xffcf70, initialLit ? 1.6 : 0, 9);
     altarLight.position.set(0, centerY + 1.4, 1.3);
     scene.add(altarLight);
     altarLightRef.current = altarLight;
 
-    // 별빛 파티클
     const starCount = 1400;
     const starPositions = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
@@ -366,7 +379,6 @@ export function StarlightHillScene({
     const stars = new THREE.Points(starGeo, starMat);
     scene.add(stars);
 
-    // 반딧불이 파티클
     const fireflyCount = 240;
     const fireflyBase = new Float32Array(fireflyCount * 3);
     const fireflyPositions = new Float32Array(fireflyCount * 3);
@@ -395,7 +407,6 @@ export function StarlightHillScene({
     const fireflies = new THREE.Points(fireflyGeo, fireflyMat);
     scene.add(fireflies);
 
-    // 1인칭 플레이어 상태
     const eyeHeight = 1.75;
     const startX = 0;
     const startZ = 13.5;
@@ -412,32 +423,36 @@ export function StarlightHillScene({
     let yaw = 0;
     let pitch = -0.04;
 
+    let albumMode = false;
+    let albumPage = 0;
+
     const applyCameraRotation = () => {
       camera.rotation.y = yaw;
       camera.rotation.x = pitch;
     };
     applyCameraRotation();
 
-    // 포인터 락 + 드래그 폴백
     let isDragging = false;
     let lastX = 0;
     let lastY = 0;
     const sensitivity = 0.0022;
 
     const onCanvasClick = () => {
+      if (albumMode) return;
       if (document.pointerLockElement !== renderer.domElement) {
         renderer.domElement.requestPointerLock?.();
       }
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (document.pointerLockElement === renderer.domElement) return;
+      if (albumMode || document.pointerLockElement === renderer.domElement) return;
       isDragging = true;
       lastX = e.clientX;
       lastY = e.clientY;
     };
 
     const onMouseMove = (e: MouseEvent) => {
+      if (albumMode) return;
       if (document.pointerLockElement === renderer.domElement) {
         yaw -= e.movementX * sensitivity;
         pitch -= e.movementY * sensitivity;
@@ -465,18 +480,48 @@ export function StarlightHillScene({
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
 
-    // 키보드 입력
     const keys = new Set<string>();
     let lastNearState = false;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
       keys.add(k);
-      if (e.code === "Space" && isGrounded) {
-        verticalVel = 6.2;
-        isGrounded = false;
+
+      const deskDist = Math.hypot(
+        playerPos.x - pavilionRig.deskWorldPos.x,
+        playerPos.z - pavilionRig.deskWorldPos.z
+      );
+
+      if (k === "f") {
+        if (!albumMode && deskDist <= 4.4) {
+          albumMode = true;
+          albumPage = 0;
+          pavilionRig.setBookPage(albumPage, photoUrls.length, photoUrls[0]);
+          if (document.pointerLockElement === renderer.domElement) {
+            document.exitPointerLock?.();
+          }
+        } else if (albumMode) {
+          albumMode = false;
+        }
+        return;
       }
-      if (k === "e" && lastNearState && !offeringAnimRef.current.active) {
+
+      if (e.code === "Space") {
+        if (albumMode) {
+          e.preventDefault();
+          if (canUseAlbum && photoUrls.length > 0) {
+            albumPage = (albumPage + 1) % photoUrls.length;
+            pavilionRig.setBookPage(albumPage, photoUrls.length, photoUrls[albumPage]);
+          }
+          return;
+        }
+        if (isGrounded) {
+          verticalVel = 6.2;
+          isGrounded = false;
+        }
+      }
+
+      if (k === "e" && !albumMode && lastNearState && !offeringAnimRef.current.active) {
         onOfferRef.current();
       }
     };
@@ -512,10 +557,12 @@ export function StarlightHillScene({
       right.set(Math.cos(yaw), 0, -Math.sin(yaw));
       moveDir.set(0, 0, 0);
 
-      if (keys.has("w")) moveDir.add(forward);
-      if (keys.has("s")) moveDir.sub(forward);
-      if (keys.has("d")) moveDir.add(right);
-      if (keys.has("a")) moveDir.sub(right);
+      if (!albumMode) {
+        if (keys.has("w")) moveDir.add(forward);
+        if (keys.has("s")) moveDir.sub(forward);
+        if (keys.has("d")) moveDir.add(right);
+        if (keys.has("a")) moveDir.sub(right);
+      }
 
       const isMoving = moveDir.lengthSq() > 0;
       if (isMoving) {
@@ -559,7 +606,6 @@ export function StarlightHillScene({
         isGrounded = true;
       }
 
-      // 걷기 발걸음 Bobbing 모션(점프 중엔 억제)
       const bobY =
         isGrounded && isMoving
           ? Math.abs(Math.sin(walkCycle)) * (isRunning ? 0.11 : 0.065)
@@ -569,17 +615,32 @@ export function StarlightHillScene({
           ? Math.cos(walkCycle * 0.5) * (isRunning ? 0.014 : 0.008)
           : 0;
 
-      camera.position.set(playerPos.x, playerPos.y + bobY, playerPos.z);
-      camera.rotation.z = bobRoll;
+      if (albumMode) {
+        camera.position.lerp(
+          new THREE.Vector3(
+            pavilionRig.deskWorldPos.x,
+            pavilionRig.deskWorldPos.y + 1.05,
+            pavilionRig.deskWorldPos.z + 1.25
+          ),
+          dt * 6
+        );
+        camera.lookAt(
+          pavilionRig.deskWorldPos.x,
+          pavilionRig.deskWorldPos.y + 0.15,
+          pavilionRig.deskWorldPos.z
+        );
+      } else {
+        camera.position.set(playerPos.x, playerPos.y + bobY, playerPos.z);
+        camera.rotation.z = bobRoll;
+        applyCameraRotation();
+      }
       playerPosRef.current.copy(playerPos);
 
-      // 1인칭 헌화 팔/국화 내려놓는 모션
       const offerAnim = offeringAnimRef.current;
       if (offerAnim.active && handFlowerRef.current) {
         offerAnim.age += dt;
         const p = Math.min(offerAnim.age / offerAnim.duration, 1);
 
-        // 0~0.55: 앞으로 내밀며 아래로 숙임 / 0.55~1.0: 제자리 복귀
         if (p < 0.65) {
           const downT = easeInOutQuad(p / 0.65);
           handFlowerRef.current.visible = true;
@@ -604,7 +665,6 @@ export function StarlightHillScene({
         }
       }
 
-      // 국화꽃 포물선·기울기 보정 내려놓기 모션
       for (const f of placedFlowersRef.current) {
         if (f.settled) continue;
         f.age += dt;
@@ -625,7 +685,6 @@ export function StarlightHillScene({
         f.mesh.position.y =
           THREE.MathUtils.lerp(f.startPos.y, f.targetPos.y, eased) + arcLift;
 
-        // 놓을 때 살짝 기울어졌다가 지면에 안착
         f.mesh.rotation.x = (1 - eased) * 0.45;
         f.mesh.rotation.z = (1 - eased) * -0.25;
 
@@ -637,18 +696,15 @@ export function StarlightHillScene({
         }
       }
 
-      // 순차 점등 시퀀스(비석 촛불 -> 가까운 돌등불부터 차례대로)
       const seq = litSeqRef.current;
       if (seq.active) {
         seq.elapsed += dt;
 
-        // 0.25초 뒤 비석 촛불 점등
         if (!seq.stoneLit && seq.elapsed >= 0.25) {
           seq.stoneLit = true;
           stoneRig.setLit(true);
         }
 
-        // 0.55초부터 비석에서 가까운 등불 순차 점등(0.28초 간격)
         let allLit = seq.stoneLit;
         lanternEntries.forEach((entry, idx) => {
           const startAt = 0.55 + idx * 0.28;
@@ -659,12 +715,15 @@ export function StarlightHillScene({
           if (!seq.lanternLitStates[idx]) allLit = false;
         });
 
-        // 전등 밝아지듯이 서서히 페이드인
         if (altarLightRef.current) {
           const fadeT = Math.min(Math.max((seq.elapsed - 0.2) / 1.4, 0), 1);
           const flicker = Math.sin(elapsed * 7.5) * 0.14;
           altarLightRef.current.intensity =
             seq.altarTargetIntensity * easeInOutQuad(fadeT) + flicker;
+        }
+
+        if (seq.elapsed >= 0.65) {
+          pavilionRig.setVideoActive(true);
         }
 
         if (allLit && seq.elapsed >= 0.55 + lanternEntries.length * 0.28 + 1.2) {
@@ -677,7 +736,8 @@ export function StarlightHillScene({
           baseIntensity + Math.sin(elapsed * 7.5) * 0.14;
       }
 
-      // 반딧불이 부유
+      pavilionRig.update(elapsed, dt);
+
       const fAttr = fireflyGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < fireflyCount; i++) {
         const bx = fireflyBase[i * 3];
@@ -709,13 +769,14 @@ export function StarlightHillScene({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("resize", onResize);
+      pavilionRig.dispose();
       stoneRig.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [dog.id, dog.name, dog.breed, dog.epitaph, dog.photoUrl]);
+  }, [dog.id, dog.name, dog.breed, dog.epitaph, dog.photoUrl, photoUrls.join(","), dog.videoUrl, canUseAlbum, canUseVideo]);
 
   return (
     <div

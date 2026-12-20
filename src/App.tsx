@@ -1,10 +1,19 @@
 import { useEffect, useState } from "react";
 import { SAMPLE_MEMORIAL_DOG } from "./data/sampleMemorial";
-import type { GuestbookEntry, MemorialDog } from "./types/memorial";
+import type {
+  GuestbookEntry,
+  MemorialDog,
+  MemorialPlanTier,
+} from "./types/memorial";
 import { localGuestbookRepo } from "./services/guestbookRepo";
 import { HudOverlay } from "./components/HudOverlay";
 import { GuestbookPanel } from "./components/GuestbookPanel";
 import { StarlightHillScene } from "./components/StarlightHillScene";
+
+function parseTier(raw?: string | null): MemorialPlanTier {
+  if (raw === "plus" || raw === "pro") return raw;
+  return "free";
+}
 
 function getDogFromQuery(): MemorialDog {
   const params = new URLSearchParams(window.location.search);
@@ -13,9 +22,21 @@ function getDogFromQuery(): MemorialDog {
   const breed = params.get("breed")?.trim();
   const epitaph = params.get("epitaph")?.trim();
   const photo = params.get("photo")?.trim();
+  const photosRaw = params.get("photos")?.trim();
+  const video = params.get("video")?.trim();
+  const tier = parseTier(params.get("tier"));
 
-  if (!id && !name && !breed && !epitaph && !photo) {
-    return SAMPLE_MEMORIAL_DOG;
+  const photoUrls = photosRaw
+    ? photosRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : photo
+      ? [photo]
+      : [];
+
+  if (!id && !name && !breed && !epitaph && !photo && !photosRaw && !video) {
+    return { ...SAMPLE_MEMORIAL_DOG, planTier: "free", photoUrls: [] };
   }
 
   return {
@@ -23,7 +44,10 @@ function getDogFromQuery(): MemorialDog {
     name: name || SAMPLE_MEMORIAL_DOG.name,
     breed: breed || undefined,
     epitaph: epitaph || undefined,
-    photoUrl: photo || undefined,
+    photoUrl: photo || photoUrls[0],
+    photoUrls,
+    videoUrl: video || undefined,
+    planTier: tier,
   };
 }
 
